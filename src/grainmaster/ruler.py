@@ -13,9 +13,11 @@ from .contracts import SpatialCalibration
 
 def _fit_ticks(positions):
     positions = np.asarray(positions, dtype=float)
+    if len(positions) < 30:
+        raise ValueError('Too few resolved ruler ticks')
     gaps = np.diff(positions)
     step = float(np.median(gaps))
-    if step < 3 or len(positions) < 30:
+    if step < 3:
         raise ValueError('Too few resolved ruler ticks')
     regularity = float(np.mean(np.abs(gaps - step) < max(1.5, step * .15)))
     indices = np.r_[0, np.cumsum(np.maximum(1, np.rint(gaps / step)))]
@@ -44,44 +46,55 @@ def calibrate_ruler(image_bgr):
     small = cv2.resize(image_bgr, None, fx=scale, fy=scale)
     gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
     bright = cv2.inRange(gray, 160, 255)
-    bright = cv2.morphologyEx(bright, cv2.MORPH_CLOSE, np.ones((9, 3), np.uint8))
-    contours, _ = cv2.findContours(bright, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
     candidates = []
-    for contour in contours:
-        rect = cv2.minAreaRect(contour)
-        short, long = sorted(rect[1])
-        if short < 12 or long < small.shape[0] * .25 or long / short < 8:
-            continue
-        box = _ordered_box(rect) / scale
-        # Normalize all rulers to portrait orientation, even when rotated.
-        if np.linalg.norm(box[1]-box[0]) > np.linalg.norm(box[2]-box[1]):
-            box = np.roll(box, -1, axis=0)
-        cw = int(round(short / scale)); ch = int(round(long / scale))
-        transform = cv2.getPerspectiveTransform(box, np.float32([[0,0],[cw-1,0],[cw-1,ch-1],[0,ch-1]]))
-        crop = cv2.warpPerspective(image_bgr, transform, (cw,ch))
-        cg = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
-        for side, a, b in [('left', .04, .20), ('right', .80, .96)]:
-            profile = cg[:, int(cw*a):int(cw*b)].mean(axis=1)
-            signal = gaussian_filter1d(profile, 12) - gaussian_filter1d(profile, .6)
-            peaks, _ = find_peaks(signal, prominence=15, distance=4)
-            try:
-                ppm, residual, regularity, keep = _fit_ticks(peaks)
-            except ValueError:
+    # The ruler can touch a bright dish rim or tray border in the threshold mask.
+    # First preserve the original detector, then isolate long straight bright
+    # strips with directional openings. Tick fitting still uses the original image.
+    length = max(9, round(min(gray.shape) * .05))
+    for kernel in (None, (length, 1), (1, length)):
+        mask = bright
+        if kernel is not None:
+            mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones(kernel, np.uint8))
+        close_kernel = (3, 9) if kernel == (1, length) else (9, 3)
+        mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones(close_kernel, np.uint8))
+        contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        for contour in contours:
+            rect = cv2.minAreaRect(contour)
+            short, long = sorted(rect[1])
+            if short < 12 or long < small.shape[0] * .25 or long / short < 8:
                 continue
-            coverage = float((peaks[-1]-peaks[0])/ch)
-            if regularity < .8 or coverage < .65 or residual > ppm * .75:
-                continue
-            score = regularity * coverage / (1 + residual / ppm)
-            points = np.column_stack([np.full(len(peaks), cw*(a+b)/2), peaks]).astype(np.float32)
-            ticks = cv2.perspectiveTransform(points[None], np.linalg.inv(transform))[0]
-            x,y,w,h = cv2.boundingRect(box.astype(np.int32))
-            candidates.append((score, SpatialCalibration(ppm,1/ppm,(x,y,w,h),residual,
-                float(np.clip(score,0,1)), {'polygon':box.tolist(), 'tick_points':ticks[keep].tolist(),
-                'tick_count':int(keep.sum()), 'side':side, 'tick_spacing_mm':1.,
-                'regularity':regularity, 'coverage':coverage,
-                'method':'white elongated ROI / uniform fine metric ticks / robust lattice fit',
-                'units':'residual in rectified pixels from a global robust linear fit; fine metric ticks assumed 1 mm',
-                'limitations':'single global scale; perspective and lens curvature are not spatially corrected'})))
+            box = _ordered_box(rect) / scale
+            # Normalize all rulers to portrait orientation, even when rotated.
+            if np.linalg.norm(box[1]-box[0]) > np.linalg.norm(box[2]-box[1]):
+                box = np.roll(box, -1, axis=0)
+            cw = int(round(short / scale)); ch = int(round(long / scale))
+            transform = cv2.getPerspectiveTransform(box, np.float32([[0,0],[cw-1,0],[cw-1,ch-1],[0,ch-1]]))
+            crop = cv2.warpPerspective(image_bgr, transform, (cw,ch))
+            cg = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
+            for side, a, b in [('left', .04, .20), ('right', .80, .96)]:
+                profile = cg[:, int(cw*a):int(cw*b)].mean(axis=1)
+                signal = gaussian_filter1d(profile, 12) - gaussian_filter1d(profile, .6)
+                peaks, _ = find_peaks(signal, prominence=15, distance=4)
+                try:
+                    ppm, residual, regularity, keep = _fit_ticks(peaks)
+                except ValueError:
+                    continue
+                coverage = float((peaks[-1]-peaks[0])/ch)
+                if regularity < .8 or coverage < .65 or residual > ppm * .75:
+                    continue
+                score = regularity * coverage / (1 + residual / ppm)
+                points = np.column_stack([np.full(len(peaks), cw*(a+b)/2), peaks]).astype(np.float32)
+                ticks = cv2.perspectiveTransform(points[None], np.linalg.inv(transform))[0]
+                x,y,w,h = cv2.boundingRect(box.astype(np.int32))
+                candidates.append((score, SpatialCalibration(ppm,1/ppm,(x,y,w,h),residual,
+                    float(np.clip(score,0,1)), {'polygon':box.tolist(), 'tick_points':ticks[keep].tolist(),
+                    'tick_count':int(keep.sum()), 'side':side, 'tick_spacing_mm':1.,
+                    'regularity':regularity, 'coverage':coverage,
+                    'method':'white elongated ROI / uniform fine metric ticks / robust lattice fit',
+                    'units':'residual in rectified pixels from a global robust linear fit; fine metric ticks assumed 1 mm',
+                    'limitations':'single global scale; perspective and lens curvature are not spatially corrected'})))
+        if kernel is None and candidates:
+            break
     if not candidates:
         raise ValueError('No ruler with a sufficiently uniform metric tick lattice was found')
     return max(candidates, key=lambda item:item[0])[1]

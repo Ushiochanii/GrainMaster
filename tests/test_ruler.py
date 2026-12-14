@@ -32,3 +32,17 @@ def test_synthetic_metric_ruler_location():
 def test_no_ruler_is_explicit_failure():
     with pytest.raises(ValueError):
         calibrate_ruler(np.full((500,700,3),60,np.uint8))
+
+@pytest.mark.parametrize("rotate", [False, True])
+def test_metric_ruler_touching_bright_dish_rim(rotate):
+    image = np.full((1600, 1000, 3), 65, np.uint8)
+    cv2.rectangle(image, (320, 100), (410, 1500), (235,235,235), -1)
+    for y in range(120,1480,8):
+        cv2.line(image, (395,y), (410,y), (20,20,20), 1)
+    # A bright rim touches the ruler, invalidating the combined contour's aspect ratio.
+    cv2.circle(image, (555,700), 145, (235,235,235), 6)
+    if rotate:
+        image = cv2.rotate(image, cv2.ROTATE_90_CLOCKWISE)
+    calibration = calibrate_ruler(image)
+    assert calibration.pixels_per_mm == pytest.approx(8, abs=.1)
+    assert calibration.metadata['tick_count'] > 130

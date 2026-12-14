@@ -82,3 +82,14 @@ def test_root_polynomial_calibration_and_global_application():
                          result.matrix, 'root_polynomial2'))[:, :, ::-1]*255).astype(np.uint8)
     np.testing.assert_array_equal(corrected, expected)
     assert result.mean_delta_e00_after < result.mean_delta_e00_before
+
+def test_small_chart_localization_retries_at_higher_resolution():
+    from grainmaster.color_calibration import _chart_grid_at_resolution
+    chart = _synthetic_chart()[160:510, 170:690]
+    image = np.full((1800, 2400, 3), 140, np.uint8)
+    image[900:1021, 1000:1180] = cv2.resize(chart, (180, 121), interpolation=cv2.INTER_AREA)
+    with pytest.raises(ValueError, match='ColorChecker'):
+        _chart_grid_at_resolution(image, 1400)
+    result = calibrate_color(image)
+    assert result.metadata['geometry_inliers'] >= 18
+    assert result.mean_delta_e00_after < 1

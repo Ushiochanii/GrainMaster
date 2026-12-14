@@ -38,8 +38,18 @@ def _lab(rgb):
 
 
 def _chart_grid(image):
+    """Find a consistent chart grid, retrying localization at higher resolution."""
+    try:
+        return _chart_grid_at_resolution(image, 1400)
+    except ValueError:
+        if max(image.shape[:2]) <= 1400:
+            raise
+        return _chart_grid_at_resolution(image, 1800)
+
+
+def _chart_grid_at_resolution(image, max_dimension):
     """Find repeated square patches, fit their 6x4 grid in image coordinates."""
-    scale = min(1., 1400 / max(image.shape[:2]))
+    scale = min(1., max_dimension / max(image.shape[:2]))
     small = cv2.resize(image, None, fx=scale, fy=scale)
     gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
     edges = cv2.Canny(cv2.GaussianBlur(gray, (3, 3), 0), 30, 90)
